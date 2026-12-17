@@ -5,7 +5,8 @@ const METHODS = [
   {id:'cash',    name:'كاش',      icon:'wallet'},
   {id:'instapay',name:'إنستاباي', icon:'bolt'},
   {id:'wallet',  name:'محفظة',    icon:'phone'},
-  {id:'card',    name:'بطاقة',    icon:'card'}
+  {id:'card',    name:'بطاقة',    icon:'card'},
+  {id:'bank',    name:'بنك',      icon:'bank'}
 ];
 const DEF_OUT = [
   ['أكل','food','#c9741f'],['مواصلات','transport','#3a7ca5'],['بيت','home','#7a5c3e'],
@@ -69,6 +70,7 @@ const ICONS = {
   truck:     ['M3.6 7.4h9.2v9.2H3.6z','M12.8 10.6h3.6l3 3v3h-6.6z','M7 19.4a1.5 1.5 0 1 0 0 .02','M16.6 19.4a1.5 1.5 0 1 0 0 .02'],
   tooth:     ['M8 4.6c1.4 0 2 .8 4 .8s2.6-.8 4-.8c1.8 0 2.6 1.6 2.4 3.6-.2 2.2-1.2 3.4-1.6 6.2-.3 2.2-.6 5-2 5-1.2 0-1.2-3-1.4-4.6-.2-1.2-.6-1.6-1.4-1.6s-1.2.4-1.4 1.6c-.2 1.6-.2 4.6-1.4 4.6-1.4 0-1.7-2.8-2-5-.4-2.8-1.4-4-1.6-6.2C5.4 6.2 6.2 4.6 8 4.6z'],
   cash2:     ['M3.6 8.6h16.8v6.8H3.6z','M12 9.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z'],
+  bank:      ['M4 10h16','M12 4 20 8H4z','M6.8 10v7M12 10v7M17.2 10v7','M4 20h16'],
 };
 function iconSVG(name, size){
   const p = ICONS[name] || ICONS.misc;
@@ -82,7 +84,7 @@ function iconSVG(name, size){
 function blank(){
   return {
     v:1,
-    opening:{cash:0,instapay:0,wallet:0,card:0},
+    opening:{cash:0,instapay:0,wallet:0,card:0,bank:0},
     openingSet:false,
     cats: DEF_OUT.map((c,i)=>({id:'o'+i,name:c[0],icon:c[1],color:c[2],type:'out',budget:0}))
       .concat(DEF_IN.map((c,i)=>({id:'i'+i,name:c[0],icon:c[1],color:c[2],type:'in',budget:0}))),
@@ -94,7 +96,8 @@ function blank(){
     salaryDay:1,
     pin:null,
     recurring:[],
-    rep:{mode:'month', year:null, from:null, to:null, cat:'all'}
+    rep:{mode:'month', year:null, from:null, to:null, cat:'all', method:'all'},
+    cashFilter:null
   };
 }
 let S = load();
@@ -105,7 +108,7 @@ function load(){
     const d = JSON.parse(raw);
     const b = blank();
     const s = Object.assign(b, d);
-    s.opening = Object.assign({cash:0,instapay:0,wallet:0,card:0}, d.opening||{});
+    s.opening = Object.assign({cash:0,instapay:0,wallet:0,card:0,bank:0}, d.opening||{});
     s.tx = Array.isArray(d.tx)? d.tx : [];
     s.cats = Array.isArray(d.cats) && d.cats.length ? d.cats : b.cats;
     s.cats = s.cats.map(c=>Object.assign({budget:0}, c));
@@ -114,6 +117,7 @@ function load(){
     s.salaryDay = Math.min(31, Math.max(1, parseInt(d.salaryDay||1,10)||1));
     s.pin = d.pin || null;
     s.rep = Object.assign(b.rep, d.rep||{});
+    s.cashFilter = d.cashFilter || null;
     return s;
   }catch(e){ return blank(); }
 }
@@ -553,29 +557,34 @@ function viewCash(){
     + '<div style="margin-top:12px"><button class="opt" data-act="setOpening" style="background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.25);color:#f2f8f4">تعديل الرصيد الافتتاحي</button></div>'
     + '</div>';
 
-  h += '<div class="sectionTitle">فلوسك فين</div><div class="tiles">';
+  h += '<div class="sectionTitle">فلوسك فين <span style="font-weight:400">— دوس على طريقة تشوف حركاتها</span></div><div class="tiles">';
   METHODS.forEach(m=>{
     const b = balance(m.id);
-    h += '<div class="tile"><div class="k">'+iconSVG(m.icon,15)+' '+m.name+'</div>'
-      + '<div class="v num'+(b<0?' neg':'')+'">'+fmt(b)+'</div></div>';
+    const on = S.cashFilter === m.id;
+    h += '<button class="tile '+(on?'on':'')+'" data-mfilter="'+m.id+'"><div class="k">'+iconSVG(m.icon,15)+' '+m.name+'</div>'
+      + '<div class="v num'+(b<0?' neg':'')+'">'+fmt(b)+'</div></button>';
   });
   h += '</div>';
 
   /* يوم بيوم */
+  const f = S.cashFilter || 'cash';
+  const fName = methodOf(f).name;
   const byDay = {};
   for(const t of S.tx){
-    if((t.method||'cash')!=='cash') continue;
+    if((t.method||'cash')!==f) continue;
     byDay[t.date] = byDay[t.date] || {in:0,out:0};
     if(t.type==='in') byDay[t.date].in += num(t.amt); else byDay[t.date].out += num(t.amt);
   }
   const days = Object.keys(byDay).sort().reverse().slice(0,21);
-  h += '<div class="card" style="margin-top:12px"><h2>الكاش يوم بيوم</h2>';
+  h += '<div class="card" style="margin-top:12px"><h2>'+fName+' يوم بيوم'
+    + (S.cashFilter ? ' <button class="badge" data-mfilter="all" style="cursor:pointer;border:1px solid var(--line)">كل الطرق</button>' : '')
+    + '</h2>';
   if(!days.length){
-    h += '<div class="hint">لسه مفيش حركات كاش. أي مصروف أو دخل بالكاش هيظهر هنا بالرصيد بعد كل يوم.</div>';
+    h += '<div class="hint">لسه مفيش حركات على «'+fName+'». أي مصروف أو دخل بالطريقة دي هيظهر هنا بالرصيد بعد كل يوم.</div>';
   }else{
     days.forEach(d=>{
       const r = byDay[d];
-      const bal = balanceAtDay(d,'cash');
+      const bal = balanceAtDay(d, f);
       h += '<div class="cashRow"><div class="d"><b>'+dayLabel(d)+'</b></div>'
         + '<div class="io">'
         + (r.out>0?'<span class="io1">صرف '+fmt(r.out)+'</span>':'')
@@ -1038,6 +1047,14 @@ document.addEventListener('click', function(e){
 
   if(e.target.closest('#sheetWrap')){ closeSheet(); return; }
 
+  const mf = e.target.closest('[data-mfilter]');
+  if(mf){
+    const v = mf.dataset.mfilter;
+    S.cashFilter = (v==='all' ? null : (S.cashFilter===v ? null : v));
+    save(); render(); return;
+  }
+  const rpm = e.target.closest('[data-repmethod]');
+  if(rpm){ S.rep.method = rpm.dataset.repmethod; save(); render(); return; }
   const rm = e.target.closest('[data-repmode]');
   if(rm){ S.rep.mode = rm.dataset.repmode; save(); render(); return; }
   const ry = e.target.closest('[data-repyear]');
@@ -1106,7 +1123,7 @@ el('importFile').addEventListener('change', function(ev){
       if(!d || !Array.isArray(d.tx)) throw new Error('bad');
       if(!confirm('هيتم استبدال البيانات الحالية بـ '+d.tx.length+' حركة من النسخة. نكمل؟')) return;
       S = Object.assign(blank(), {tx:d.tx, cats:(Array.isArray(d.cats)&&d.cats.length?d.cats:blank().cats),
-        opening:Object.assign({cash:0,instapay:0,wallet:0,card:0}, d.opening||{}),
+        opening:Object.assign({cash:0,instapay:0,wallet:0,card:0,bank:0}, d.opening||{}),
         openingSet: !!d.openingSet, lastMethod: d.lastMethod||'cash'});
       save(); render(); toast('رجعت النسخة');
     }catch(err){ toast('الملف مش نسخة صحيحة'); }
@@ -1223,9 +1240,11 @@ function reportData(){
   if(r.mode === 'custom'){
     const from = r.from || (mk+'-01');
     const to = r.to || today();
-    const list = S.tx.filter(t=>inRange(t, from, to) && (r.cat==='all' || !r.cat || t.cat===r.cat));
+    const list = S.tx.filter(t=>inRange(t, from, to) && (r.cat==='all' || !r.cat || t.cat===r.cat)
+      && (!r.method || r.method==='all' || (t.method||'cash')===r.method));
     return {mode:'custom', from:from, to:to, title:'تقرير مخصص',
-      sub:'من '+arDay(from)+' إلى '+arDay(to)+(r.cat && r.cat!=='all' ? ' · '+catOf(r.cat).name : ''), list:list};
+      sub:'من '+arDay(from)+' إلى '+arDay(to)+(r.cat && r.cat!=='all' ? ' · '+catOf(r.cat).name : '')
+        + (r.method && r.method!=='all' ? ' · '+methodOf(r.method).name : ''), list:list};
   }
   const p = parseYmd(mk+'-01');
   const lastDay = new Date(p.getFullYear(), p.getMonth()+1, 0).getDate();
@@ -1281,6 +1300,11 @@ function viewReports(){
       + '<div class="opts" style="margin-top:10px"><button class="opt '+((!r.cat||r.cat==='all')?'on':'')+'" data-repcat="all">كل البنود</button>';
     S.cats.filter(c=>c.type==='out').forEach(c=>{
       h += '<button class="opt '+(r.cat===c.id?'on':'')+'" data-repcat="'+c.id+'">'+c.name+'</button>';
+    });
+    h += '</div>'
+      + '<div class="opts" style="margin-top:8px"><button class="opt '+((!r.method||r.method==='all')?'on':'')+'" data-repmethod="all">كل الطرق</button>';
+    METHODS.forEach(m=>{
+      h += '<button class="opt '+(r.method===m.id?'on':'')+'" data-repmethod="'+m.id+'">'+iconSVG(m.icon,14)+' '+m.name+'</button>';
     });
     h += '</div><button class="btn block" style="margin-top:10px" data-act="repApply">اعرض التقرير</button></div>';
   }
@@ -1484,4 +1508,4 @@ function showLock(){
 function paintLock(){
   const dots = document.querySelectorAll('#lockDots i');
   dots.forEach((el2,i)=>el2.classList.toggle('on', i < lockBuf.length));
-}
+    }
