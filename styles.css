@@ -379,3 +379,5 @@ main{padding:14px 14px 8px;flex:1;max-width:640px;width:100%;margin:0 auto}
 button.tile{text-align:right;font:inherit;color:inherit;cursor:pointer}
 button.tile.on{border-color:var(--brand);box-shadow:0 0 0 2px rgba(23,97,74,.14) inset;background:#f2f8f4}
 .badge[data-mfilter]{font:inherit;font-size:10.5px;padding:3px 9px;margin-inline-start:8px}
+.noteRow input[type=date]{direction:ltr;text-align:right;font-family:inherit}
+.srow .opt[data-paydue]{padding:7px 12px;font-size:12px}
