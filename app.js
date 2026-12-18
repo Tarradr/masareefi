@@ -96,6 +96,7 @@ function blank(){
     salaryDay:1,
     pin:null,
     recurring:[],
+    startedAt:today(),
     rep:{mode:'month', year:null, from:null, to:null, cat:'all', method:'all'},
     cashFilter:null
   };
@@ -112,7 +113,28 @@ function load(){
     s.tx = Array.isArray(d.tx)? d.tx : [];
     s.cats = Array.isArray(d.cats) && d.cats.length ? d.cats : b.cats;
     s.cats = s.cats.map(c=>Object.assign({budget:0}, c));
-    s.recurring = Array.isArray(d.recurring)? d.recurring : [];
+    s.recurring = (Array.isArray(d.recurring)? d.recurring : []).map(r=>{
+      const o = Object.assign({}, r);
+      o.mode = (o.mode === 'auto') ? 'auto' : 'manual';
+      if(!o.start || !/^\d{4}-\d{2}-\d{2}$/.test(String(o.start))) o.start = today();
+      return o;
+    });
+    /* تنضيف: أي حركة قديمة اتسجلت بالغلط قبل تاريخ بداية المصروف الدوري تتشال */
+    s.tx = s.tx.filter(x=>{
+      if(!x.rid) return true;
+      const r = s.recurring.find(y=>y.id===x.rid);
+      if(!r) return true;
+      return x.date >= r.start;
+    });
+    s.recurring.forEach(r=>{
+      const ds = s.tx.filter(x=>x.rid===r.id).map(x=>x.date).sort();
+      r.lastPosted = ds.length ? ds[ds.length-1] : null;
+    });
+    /* أول يوم في الدفتر: مفيش أي حركة تتسجل قبله */
+    if(!(d.startedAt && /^\d{4}-\d{2}-\d{2}$/.test(String(d.startedAt)))){
+      s.startedAt = s.tx.length ? s.tx.map(x=>x.date).sort()[0] : today();
+    }
+    if(s.startedAt > today()) s.startedAt = today();
     s.budgetWeek = num(d.budgetWeek||0);
     s.salaryDay = Math.min(31, Math.max(1, parseInt(d.salaryDay||1,10)||1));
     s.pin = d.pin || null;
@@ -144,6 +166,11 @@ function dayLabel(s){
   if(s===addDays(t,-1)) return 'امبارح';
   const d = parseYmd(s);
   return DAYS[d.getDay()] + ' ' + d.getDate() + '/' + (d.getMonth()+1);
+}
+function shortDate(s){
+  if(!s) return '';
+  const d = parseYmd(s);
+  return d.getDate()+'/'+(d.getMonth()+1)+'/'+d.getFullYear();
 }
 function longDate(s){
   const d = parseYmd(s);
@@ -235,27 +262,36 @@ function daysBetween(a,b){
 function inRange(t, from, to){ return t.date >= from && t.date <= to; }
 
 /* ============ المصاريف الدورية ============ */
+function recurStart(r){ return r.start || today(); }
 function recurDueDates(r, upto){
   const out = [];
   const stop = parseYmd(upto);
-  const last = r.lastPosted ? parseYmd(r.lastPosted) : null;
+  const start = parseYmd(recurStart(r));
+  if(start > stop) return out;
+  /* أول يوم ممكن يتسجل: تاريخ البداية أو اليوم اللي بعد آخر تسجيل، أيهما بعد */
+  let from = new Date(start);
+  if(r.lastPosted){
+    const lp = parseYmd(r.lastPosted);
+    if(lp >= from){ from = new Date(lp); from.setDate(from.getDate()+1); }
+  }
   if(r.freq === 'weekly'){
-    const d = last ? new Date(last) : parseYmd(r.start || upto);
-    d.setDate(d.getDate()+1);
-    while(d.getDay() !== (r.day|0)) d.setDate(d.getDate()+1);
+    const d = new Date(from);
+    const want = ((r.day|0) % 7 + 7) % 7;
+    while(d.getDay() !== want) d.setDate(d.getDate()+1);
     while(d <= stop){
       out.push(ymd(d));
       d.setDate(d.getDate()+7);
-      if(out.length>24) break;
+      if(out.length > 26) break;
     }
   } else {
-    const day = Math.min(31, Math.max(1, r.day|0 || 1));
-    let cur = new Date(stop.getFullYear(), stop.getMonth()-1, 1);
-    for(let k=0;k<3;k++){
+    const day = Math.min(31, Math.max(1, (r.day|0) || 1));
+    let cur = new Date(from.getFullYear(), from.getMonth(), 1);
+    let guard = 0;
+    while(cur <= stop && guard++ < 40){
       const y = cur.getFullYear(), m = cur.getMonth();
       const lastDay = new Date(y, m+1, 0).getDate();
       const due = new Date(y, m, Math.min(day, lastDay));
-      if(due <= stop && (!last || due > last)) out.push(ymd(due));
+      if(due >= start && due >= from && due <= stop) out.push(ymd(due));
       cur = new Date(y, m+1, 1);
     }
   }
@@ -266,8 +302,11 @@ function syncRecurring(){
   const t = today();
   for(const r of S.recurring){
     if(r.active === false) continue;
+    if((r.mode || 'manual') !== 'auto') continue;   /* اليدوي بيفضل مستحق لحد ما يأكد */
     const dues = recurDueDates(r, t);
     for(const d of dues){
+      if(d < (S.startedAt || today())){ r.lastPosted = d; continue; }   /* قبل أول يوم في الدفتر */
+      if(S.tx.some(x=>x.rid===r.id && x.date===d)){ r.lastPosted = d; continue; }
       S.tx.push({id:uid(), type:r.type||'out', amt:num(r.amt), cat:r.cat, date:d,
         method:r.method||'cash', note:r.name||'', ts:Date.now(), rid:r.id});
       r.lastPosted = d; n++;
@@ -276,6 +315,28 @@ function syncRecurring(){
   }
   if(n) save();
   return n;
+}
+function postRecurDue(id, date){
+  const r = S.recurring.find(x=>x.id===id);
+  if(!r) return false;
+  if(S.tx.some(x=>x.rid===id && x.date===date)) return false;
+  if(date < recurStart(r)) return false;         /* ممنوع أي حركة قبل تاريخ البداية */
+  if(date < (S.startedAt || today())) date = (S.startedAt || today());  /* ولا قبل أول يوم في الدفتر */
+  S.tx.push({id:uid(), type:r.type||'out', amt:num(r.amt), cat:r.cat, date:date,
+    method:r.method||'cash', note:r.name||'', ts:Date.now(), rid:id});
+  const ds = S.tx.filter(x=>x.rid===id).map(x=>x.date).sort();
+  r.lastPosted = ds.length ? ds[ds.length-1] : null;
+  save();
+  return true;
+}
+function dueRecurring(){
+  const t = today(), list = [];
+  for(const r of S.recurring){
+    if(r.active === false) continue;
+    if((r.mode || 'manual') === 'auto') continue;
+    recurDueDates(r, t).forEach(d=>{ if(d >= (S.startedAt || t)) list.push({r:r, date:d}); });
+  }
+  return list.sort((a,b)=>a.date.localeCompare(b.date));
 }
 function upcomingRecurring(days){
   const t = today(), end = addDays(t, days);
@@ -288,9 +349,7 @@ function upcomingRecurring(days){
   return list.sort((a,b)=>a.date.localeCompare(b.date));
 }
 function nextDue(r, upto){
-  const base = r.lastPosted || addDays(today(),-1);
-  const probe = {lastPosted: base, freq:r.freq, day:r.day, start:r.start};
-  const dues = recurDueDates(probe, upto);
+  const dues = recurDueDates(r, upto);
   return dues.length ? dues[0] : null;
 }
 
@@ -383,17 +442,36 @@ function daysToSalary(){
   return daysBetween(today(), ymd(due));
 }
 function recurringCard(){
-  const up = upcomingRecurring(7);
-  if(!up.length) return '';
-  let h = '<div class="card"><h2>التزامات جاية <span class="muted">خلال ٧ أيام</span></h2>';
-  up.slice(0,6).forEach(x=>{
-    const c = catOf(x.r.cat);
-    h += '<div class="srow" style="cursor:default"><span class="ic" style="background:'+c.color+'1f;color:'+c.color+'">'+iconSVG(c.icon,17)+'</span>'
-      + '<span class="mid"><span class="t">'+esc(x.r.name||c.name)+'</span>'
-      + '<span class="s">'+dayLabel(x.date)+' · '+methodOf(x.r.method).name+'</span></span>'
-      + '<b class="num" style="font-size:14px">'+fmt(x.r.amt)+'</b></div>';
-  });
-  h += '<div class="hint" style="margin-top:8px">بتتسجل لوحدها في يومها، وتقدر تعدّلها من الإعدادات ← المصاريف الدورية.</div></div>';
+  const due = dueRecurring();
+  const t = today();
+  const up = upcomingRecurring(7).filter(x=>x.date > t);
+  const anyAuto = S.recurring.some(r=>r.active!==false && r.mode==='auto');
+  if(!due.length && !up.length) return '';
+  let h = '';
+  if(due.length){
+    h += '<div class="card"><h2>التزامات مستحقة <span class="muted">مستنية تأكيدك</span></h2>';
+    due.slice(0,8).forEach(x=>{
+      const c = catOf(x.r.cat);
+      h += '<div class="srow" style="cursor:default"><span class="ic" style="background:'+c.color+'1f;color:'+c.color+'">'+iconSVG(c.icon,17)+'</span>'
+        + '<span class="mid"><span class="t">'+esc(x.r.name||c.name)+'</span>'
+        + '<span class="s">'+dayLabel(x.date)+' · '+fmt(x.r.amt)+' ج.م · '+methodOf(x.r.method).name+'</span></span>'
+        + '<button class="opt on" style="flex:0 0 auto" data-paydue="'+x.r.id+'" data-paydate="'+x.date+'">دفعتها</button></div>';
+    });
+    h += '<div class="hint" style="margin-top:8px">مفيش حاجة بتتسجل لوحدها. دوس «دفعتها» وهي تتحسب في يومها.</div></div>';
+  }
+  if(up.length){
+    h += '<div class="card"><h2>التزامات جاية <span class="muted">خلال ٧ أيام</span></h2>';
+    up.slice(0,6).forEach(x=>{
+      const c = catOf(x.r.cat);
+      h += '<div class="srow" style="cursor:default"><span class="ic" style="background:'+c.color+'1f;color:'+c.color+'">'+iconSVG(c.icon,17)+'</span>'
+        + '<span class="mid"><span class="t">'+esc(x.r.name||c.name)+'</span>'
+        + '<span class="s">'+dayLabel(x.date)+' · '+methodOf(x.r.method).name+'</span></span>'
+        + '<b class="num" style="font-size:14px">'+fmt(x.r.amt)+'</b></div>';
+    });
+    h += '<div class="hint" style="margin-top:8px">'
+      + (anyAuto ? 'اللي معمول «تتسجل لوحدها» بيتسجل في يومه — والباقي بيستنى تأكيدك.' : 'بتفضل مستحقة لحد ما تأكد إنك دفعتها.')
+      + ' التعديل من الإعدادات ← المصاريف الدورية.</div></div>';
+  }
   return h;
 }
 
@@ -603,7 +681,7 @@ function viewSettings(){
 
   h += '<div class="card"><h2>الفلوس</h2>'
     + '<div class="srow" data-act="setOpening"><span class="ic">'+iconSVG('wallet',18)+'</span><span class="mid">'
-    + '<span class="t">الرصيد الافتتاحي</span><span class="s">كاش '+fmt(S.opening.cash||0)+' ج.م — بيتحسب مرة واحدة وبيتعدل وقت ما تحب</span></span>'
+    + '<span class="t">الرصيد الافتتاحي</span><span class="s">كاش '+fmt(S.opening.cash||0)+' ج.م · من '+shortDate(S.startedAt||today())+' — مفيش حركة بتتحسب قبل التاريخ ده</span></span>'
     + '<span class="chev">‹</span></div>'
     + '<div class="srow" data-act="methodsInfo"><span class="ic">'+iconSVG('bolt',18)+'</span><span class="mid">'
     + '<span class="t">طرق الدفع</span><span class="s">كاش · إنستاباي · محفظة · بطاقة — كل طريقة ليها رصيدها</span></span>'
@@ -622,11 +700,11 @@ function viewSettings(){
       const c = catOf(r.cat);
       h += '<div class="srow" data-recur="'+r.id+'"><span class="ic" style="background:'+c.color+'1f;color:'+c.color+'">'+iconSVG(c.icon,17)+'</span>'
         + '<span class="mid"><span class="t">'+esc(r.name||c.name)+'</span>'
-        + '<span class="s">'+(r.freq==='weekly' ? 'كل '+DAYS[r.day|0] : 'يوم '+(r.day|0)+' من الشهر')+' · '+fmt(r.amt)+' ج.م</span></span>'
+        + '<span class="s">'+(r.freq==='weekly' ? 'كل '+DAYS[r.day|0] : 'يوم '+(r.day|0)+' من الشهر')+' · '+fmt(r.amt)+' ج.م · من '+shortDate(r.start||today())+' · '+((r.mode||'manual')==='auto' ? 'تلقائي' : 'مستحق لحد التأكيد')+'</span></span>'
         + '<span class="chev">‹</span></div>';
     });
   }else{
-    h += '<div class="hint" style="margin-bottom:10px">قروض، اشتراكات، إيجار… أي حاجة بتتكرر كل شهر أو كل أسبوع. بتتسجل لوحدها في يومها.</div>';
+    h += '<div class="hint" style="margin-bottom:10px">قروض، اشتراكات، إيجار… أي حاجة بتتكرر كل شهر أو كل أسبوع. مفيش أي حركة بتتسجل قبل تاريخ بدايتها، وبتفضل مستحقة لحد ما تأكد إنك دفعتها — إلا لو ظبطتها «تتسجل لوحدها».</div>';
   }
   h += '<button class="btn ghost block" style="margin-top:12px" data-act="addRecur">＋ مصروف دوري</button></div>';
 
@@ -1000,6 +1078,13 @@ document.addEventListener('click', function(e){
       SH.amt = el('recAmt') ? el('recAmt').value : SH.amt;
       drawRecur(); return;
     }
+    if(e.target.closest('[data-rmode2]')){
+      SH.rmode = e.target.closest('[data-rmode2]').dataset.rmode2;
+      SH.name = el('recName') ? el('recName').value : SH.name;
+      SH.amt = el('recAmt') ? el('recAmt').value : SH.amt;
+      SH.start = el('recStart') ? el('recStart').value : SH.start;
+      drawRecur(); return;
+    }
     if(e.target.closest('[data-rcat]')){ SH.cat = e.target.closest('[data-rcat]').dataset.rcat; SH.name = el('recName').value; SH.amt = el('recAmt').value; drawRecur(); return; }
     if(e.target.closest('[data-rmethod]')){ SH.method = e.target.closest('[data-rmethod]').dataset.rmethod; SH.name = el('recName').value; SH.amt = el('recAmt').value; drawRecur(); return; }
     if(e.target.closest('[data-rfreq]')){ SH.freq = e.target.closest('[data-rfreq]').dataset.rfreq; SH.name = el('recName').value; SH.amt = el('recAmt').value; drawRecur(); return; }
@@ -1013,12 +1098,24 @@ document.addEventListener('click', function(e){
       if(SH.freq!=='weekly'){
         day = Math.min(31, Math.max(1, parseInt(el('recDay') ? el('recDay').value : day, 10)||1));
       }
+      const startV = (el('recStart') && el('recStart').value) || SH.start || today();
+      const rmode = (SH.rmode === 'auto') ? 'auto' : 'manual';
+      let rid2 = null;
       if(SH.mode==='add'){
-        S.recurring.push({id:uid(), name:nm2, amt:amt2, type:SH.type, cat:SH.cat, method:SH.method||'cash',
-          freq:SH.freq||'monthly', day:day, active:true, lastPosted:null});
+        rid2 = uid();
+        S.recurring.push({id:rid2, name:nm2, amt:amt2, type:SH.type, cat:SH.cat, method:SH.method||'cash',
+          freq:SH.freq||'monthly', day:day, start:startV, mode:rmode, active:true, lastPosted:null});
       }else{
         const r2 = S.recurring.find(x=>x.id===SH.id);
-        if(r2){ r2.name=nm2; r2.amt=amt2; r2.type=SH.type; r2.cat=SH.cat; r2.method=SH.method||'cash'; r2.freq=SH.freq||'monthly'; r2.day=day; }
+        if(r2){ r2.name=nm2; r2.amt=amt2; r2.type=SH.type; r2.cat=SH.cat; r2.method=SH.method||'cash';
+          r2.freq=SH.freq||'monthly'; r2.day=day; r2.start=startV; r2.mode=rmode; rid2 = r2.id; }
+      }
+      /* لو تاريخ البداية اتغيّر، شيل أي حركة اترصدت قبله واظبط lastPosted */
+      const rr2 = S.recurring.find(x=>x.id===rid2);
+      if(rr2){
+        S.tx = S.tx.filter(x=> !(x.rid===rid2 && x.date < rr2.start));
+        const ds2 = S.tx.filter(x=>x.rid===rid2).map(x=>x.date).sort();
+        rr2.lastPosted = ds2.length ? ds2[ds2.length-1] : null;
       }
       save(); const created = syncRecurring(); closeSheet(); render();
       toast(created ? 'اتحفظ، واتسجلت '+created+' حركة' : 'اتحفظ'); return;
@@ -1064,11 +1161,19 @@ document.addEventListener('click', function(e){
   }
   const rc = e.target.closest('[data-repcat]');
   if(rc){ S.rep.cat = rc.dataset.repcat; save(); render(); return; }
+  const pd = e.target.closest('[data-paydue]');
+  if(pd){
+    const ok2 = postRecurDue(pd.dataset.paydue, pd.dataset.paydate);
+    render();
+    toast(ok2 ? 'اتسجلت، اتحسبت في يومها' : 'مسجلة بالفعل');
+    return;
+  }
   const rr = e.target.closest('[data-recur]');
   if(rr){
     const r3 = S.recurring.find(x=>x.id===rr.dataset.recur);
     if(r3) openSheet({kind:'recur', mode:'edit', id:r3.id, type:r3.type, isIn:r3.type==='in', name:r3.name,
-      amt:String(r3.amt), cat:r3.cat, method:r3.method||'cash', freq:r3.freq||'monthly', day:r3.day|0});
+      amt:String(r3.amt), cat:r3.cat, method:r3.method||'cash', freq:r3.freq||'monthly', day:r3.day|0,
+      start:r3.start||today(), rmode:r3.mode||'manual'});
     return;
   }
   const act = e.target.closest('[data-act]');
@@ -1093,7 +1198,7 @@ document.addEventListener('click', function(e){
     else if(a==='addRecur'){
       const f = S.cats.find(c=>c.type==='out');
       openSheet({kind:'recur', mode:'add', type:'out', isIn:false, name:'', amt:'', cat:f?f.id:null,
-        method:S.lastMethod||'cash', freq:'monthly', day:1});
+        method:S.lastMethod||'cash', freq:'monthly', day:1, start:today(), rmode:'manual'});
     }
     else if(a==='print'){ printReport(); }
     else if(a==='repApply'){
@@ -1447,6 +1552,16 @@ function drawRecur(){
     h += '<div class="noteRow" style="margin-top:8px"><span class="opt" style="flex:0 0 auto">يوم</span>'
       + '<input id="recDay" type="number" inputmode="numeric" min="1" max="31" value="'+(s.day||1)+'" placeholder="1 - 31"></div>';
   }
+  h += '<div class="sectionTitle" style="margin-top:10px">بيبدأ من</div>'
+    + '<div class="noteRow"><input id="recStart" type="date" value="'+esc(s.start||today())+'" max="'+addDays(today(),730)+'"></div>'
+    + '<div class="hint" style="margin-top:6px">مفيش أي حركة بتتسجل قبل اليوم ده.</div>';
+  h += '<div class="sectionTitle" style="margin-top:10px">التسجيل</div>'
+    + '<div class="opts">'
+    + '<button class="opt '+((s.rmode||'manual')!=='auto'?'on':'')+'" data-rmode2="manual">تفضل مستحقة لحد ما أأكد</button>'
+    + '<button class="opt '+(s.rmode==='auto'?'on':'')+'" data-rmode2="auto">تتسجل لوحدها</button></div>'
+    + '<div class="hint" style="margin-top:6px">'
+    + ((s.rmode==='auto') ? 'هتتسجل لوحدها في يومها من تاريخ البداية، وتقدر تشيلها بعدين.' : 'مش هتتسجل لوحدها — هتظهرلك «مستحقة» وتدوس «دفعتها» عشان تتحسب في يومها.')
+    + '</div>';
   h += '<div class="acts">'
     + (s.mode==='edit' ? '<button class="btn danger" data-delrecur="1">حذف</button>' : '')
     + '<button class="btn" data-saverecur="1">حفظ</button></div>';
@@ -1458,7 +1573,7 @@ function drawPin(){
   if(S.pin){
     h += '<div class="hint" style="margin-bottom:10px">القفل مفعّل. اكتب رقم جديد لتغييره، أو الغِ القفل.</div>';
   }else{
-    h += '<div class="hint" style="margin-bottom:10px">اكتب ٤ أرقام، وهتسألك عليهم كل ما تفتح التطبيق. الرقم بيتحفظ مشفّر على جهازك، ومحدش يقدر يشوفه — ولا أنا.</div>';
+    h += '<div class="hint" style="margin-bottom:10px">اكتب ٤ أرقام، وهتسألك عليهم كل ما تفتح التطبيق. الرقم نفسه مش بيتحفظ زي ما هو (بيتحفظ كبصمة مش قابلة للقراءة). خد بالك: ده قفل شاشة للتطبيق بس — مش بيشفّر البيانات ولا ملف النسخة الاحتياطية، فالملف اللي تنزّله بيتقرأ عادي.</div>';
   }
   h += '<div class="noteRow"><input id="pinInp" type="password" inputmode="numeric" maxlength="4" placeholder="••••" style="text-align:center;letter-spacing:8px;font-size:20px"></div>'
     + '<div class="acts">'
@@ -1508,4 +1623,4 @@ function showLock(){
 function paintLock(){
   const dots = document.querySelectorAll('#lockDots i');
   dots.forEach((el2,i)=>el2.classList.toggle('on', i < lockBuf.length));
-    }
+      }
