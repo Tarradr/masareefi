@@ -1,5 +1,5 @@
-const CACHE = 'masareefi-v3';
-const ASSETS = ['./','./index.html','./styles.css?v=3','./app.js?v=3','./manifest.webmanifest',
+const CACHE = 'masareefi-v5';
+const ASSETS = ['./','./index.html','./styles.css?v=4','./app.js?v=4','./manifest.webmanifest',
   './icon-180.png','./icon-192.png','./icon-512.png'];
 
 self.addEventListener('install', e => {
